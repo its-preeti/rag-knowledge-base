@@ -3,7 +3,7 @@ import { ValidationPipe, Logger } from '@nestjs/common';
 import { SwaggerModule, DocumentBuilder } from '@nestjs/swagger';
 import { AppModule } from './app.module';
 import helmet from 'helmet';
-import * as compression from 'compression';
+import compression from 'compression';
 import { IoAdapter } from '@nestjs/platform-socket.io';
 import { WinstonModule } from 'nest-winston';
 import * as winston from 'winston';
@@ -43,43 +43,58 @@ async function bootstrap() {
   });
 
   // Security
-  app.use(helmet({
-    crossOriginEmbedderPolicy: false,
-    contentSecurityPolicy: {
-      directives: {
-        imgSrc: [`'self'`, 'data:', 'validator.swagger.io'],
-        scriptSrc: [`'self'`, `https: 'unsafe-inline'`],
+  app.use(
+    helmet({
+      crossOriginEmbedderPolicy: false,
+      contentSecurityPolicy: {
+        directives: {
+          imgSrc: ["'self'", 'data:', 'validator.swagger.io'],
+          scriptSrc: ["'self'", "https:", "'unsafe-inline'"],
+        },
       },
-    },
-  }));
+    }),
+  );
 
   // Compression
   app.use(compression());
 
   // CORS Configuration
-app.enableCors({
-  origin: [
+  const allowedOrigins = [
     'https://rag-knowledge-base-indol.vercel.app',
     'http://localhost:3000',
     'http://localhost:3001',
-  ],
-  credentials: true,
-  methods: [
-    'GET',
-    'POST',
-    'PUT',
-    'PATCH',
-    'DELETE',
-    'OPTIONS',
-  ],
-  allowedHeaders: [
-    'Content-Type',
-    'Authorization',
-    'Accept',
-    'X-Requested-With',
-  ],
-  optionsSuccessStatus: 204,
-});
+  ];
+
+  app.enableCors({
+    origin: (origin, callback) => {
+      if (
+        !origin ||
+        allowedOrigins.includes(origin) ||
+        origin.endsWith('.vercel.app')
+      ) {
+        callback(null, true);
+      } else {
+        callback(new Error('Not allowed by CORS'), false);
+      }
+    },
+    credentials: true,
+    methods: [
+      'GET',
+      'POST',
+      'PUT',
+      'PATCH',
+      'DELETE',
+      'OPTIONS',
+    ],
+    allowedHeaders: [
+      'Content-Type',
+      'Authorization',
+      'X-Requested-With',
+      'Accept',
+      'Origin',
+    ],
+    optionsSuccessStatus: 204,
+  });
 
   // Global prefix
   const apiPrefix = process.env.API_PREFIX || 'api';
@@ -120,6 +135,7 @@ app.enableCors({
     .build();
 
   const document = SwaggerModule.createDocument(app, config);
+
   SwaggerModule.setup('docs', app, document, {
     swaggerOptions: {
       persistAuthorization: true,
@@ -127,6 +143,7 @@ app.enableCors({
   });
 
   const port = process.env.PORT || 3001;
+
   await app.listen(port);
 
   logger.log(`🚀 Application is running on: http://localhost:${port}`);
