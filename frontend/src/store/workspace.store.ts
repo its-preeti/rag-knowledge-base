@@ -17,15 +17,39 @@ interface WorkspaceState {
 
 export const useWorkspaceStore = create<WorkspaceState>()(
   persist(
-    (set) => ({
+    (set, get) => ({
       currentWorkspace: null,
       workspaces: [],
-      setCurrentWorkspace: (workspace) => set({ currentWorkspace: workspace }),
-      setWorkspaces: (workspaces) => set({ workspaces }),
+
+      setCurrentWorkspace: (workspace) =>
+        set({ currentWorkspace: workspace }),
+
+      setWorkspaces: (workspaces) => {
+        const currentWorkspace = get().currentWorkspace;
+
+        // Keep current workspace if it still exists in database
+        const validWorkspace = workspaces.find(
+          (ws) => ws.id === currentWorkspace?.id
+        );
+
+        // Otherwise select default workspace or first available workspace
+        const nextWorkspace =
+          validWorkspace ||
+          workspaces.find((ws) => ws.isDefault) ||
+          workspaces[0] ||
+          null;
+
+        set({
+          workspaces,
+          currentWorkspace: nextWorkspace,
+        });
+      },
     }),
     {
       name: 'workspace-storage',
-      partialize: (state) => ({ currentWorkspace: state.currentWorkspace }),
-    },
-  ),
+      partialize: (state) => ({
+        currentWorkspace: state.currentWorkspace,
+      }),
+    }
+  )
 );

@@ -1,4 +1,9 @@
-import { Injectable, Logger } from '@nestjs/common';
+
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { QdrantClient } from '@qdrant/js-client-rest';
 import { v5 as uuidv5 } from 'uuid';
@@ -28,9 +33,10 @@ export interface SearchResult {
 }
 
 @Injectable()
-export class EmbeddingsService {
+export class EmbeddingsService implements OnModuleInit {
   private readonly logger = new Logger(EmbeddingsService.name);
-  private qdrant: QdrantClient;
+
+  private readonly qdrant: QdrantClient;
   private readonly collectionName: string;
   private readonly vectorSize = 384;
 
@@ -45,21 +51,63 @@ export class EmbeddingsService {
 
     const apiKey = this.config.get<string>('QDRANT_API_KEY');
 
-    this.qdrant = new QdrantClient({
-      url: qdrantUrl,
-      apiKey: apiKey || undefined,
-    });
-
     this.collectionName = this.config.get<string>(
       'QDRANT_COLLECTION_NAME',
       'rag_documents',
     );
 
-    void this.ensureCollectionExists();
+    this.logger.log(`Qdrant URL configured: ${qdrantUrl}`);
+    this.logger.log(`Qdrant collection: ${this.collectionName}`);
+
+    this.qdrant = new QdrantClient({
+      url: qdrantUrl,
+      apiKey: apiKey || undefined,
+      checkCompatibility: false,
+    });
+  }
+
+  // Initialize Qdrant after NestJS creates the service.
+  async onModuleInit(): Promise<void> {
+    await this.ensureCollectionExists();
+  }
+
+  private logErrorDetails(
+    message: string,
+    error: unknown,
+  ): void {
+    if (error instanceof Error) {
+      this.logger.error(`${message}: ${error.message}`);
+
+      if (error.stack) {
+        this.logger.error(error.stack);
+      }
+
+      const cause = (error as Error & { cause?: unknown }).cause;
+
+      if (cause) {
+        if (cause instanceof Error) {
+          this.logger.error(
+            `Underlying cause: ${cause.message}`,
+          );
+
+          if (cause.stack) {
+            this.logger.error(cause.stack);
+          }
+        } else {
+          this.logger.error(
+            `Underlying cause: ${String(cause)}`,
+          );
+        }
+      }
+    } else {
+      this.logger.error(`${message}: ${String(error)}`);
+    }
   }
 
   private async ensureModelLoaded(): Promise<void> {
-    if (this.extractor) return;
+    if (this.extractor) {
+      return;
+    }
 
     if (!this.modelLoadingPromise) {
       this.modelLoadingPromise = (async () => {
@@ -76,11 +124,22 @@ export class EmbeddingsService {
           'Xenova/all-MiniLM-L6-v2',
         );
 
-        this.logger.log('Xenova model loaded successfully!');
+        this.logger.log(
+          'Xenova model loaded successfully!',
+        );
       })();
     }
 
-    await this.modelLoadingPromise;
+    try {
+      await this.modelLoadingPromise;
+    } catch (error) {
+      this.modelLoadingPromise = null;
+      this.logErrorDetails(
+        'Xenova model loading failed',
+        error,
+      );
+      throw error;
+    }
   }
 
   private async ensureCollectionExists(): Promise<void> {
@@ -90,20 +149,24 @@ export class EmbeddingsService {
       const collections = await this.qdrant.getCollections();
 
       const exists = collections.collections.some(
-        (collection) => collection.name === this.collectionName,
+        (collection) =>
+          collection.name === this.collectionName,
       );
 
       if (!exists) {
-        await this.qdrant.createCollection(this.collectionName, {
-          vectors: {
-            size: this.vectorSize,
-            distance: 'Cosine',
+        await this.qdrant.createCollection(
+          this.collectionName,
+          {
+            vectors: {
+              size: this.vectorSize,
+              distance: 'Cosine',
+            },
+            optimizers_config: {
+              default_segment_number: 2,
+            },
+            replication_factor: 1,
           },
-          optimizers_config: {
-            default_segment_number: 2,
-          },
-          replication_factor: 1,
-        });
+        );
 
         this.logger.log(
           `Created Qdrant collection: ${this.collectionName}`,
@@ -130,36 +193,32 @@ export class EmbeddingsService {
             },
           );
 
-          this.logger.log(`Created payload index: ${field}`);
+          this.logger.log(
+            `Created payload index: ${field}`,
+          );
         } catch (indexError) {
-          const error = indexError as Error;
-
           this.logger.debug(
-            `Payload index ${field}: ${error.message}`,
+            `Payload index ${field}: ${
+              indexError instanceof Error
+                ? indexError.message
+                : String(indexError)
+            }`,
           );
         }
       }
 
-      this.logger.log('Qdrant initialization completed.');
+      this.logger.log(
+        'Qdrant initialization completed.',
+      );
     } catch (error) {
-      const err = error as Error & {
-        status?: number;
-        response?: any;
-      };
-
-      this.logger.error(
-        `Qdrant initialization failed: ${err.message}`,
+      this.logErrorDetails(
+        'Qdrant initialization failed',
+        error,
       );
 
       this.logger.error(
-        err.stack || 'No stack trace available',
+        'Please verify QDRANT_URL, Docker status and Qdrant connectivity.',
       );
-
-      if (err.response) {
-        this.logger.error(
-          `Qdrant response: ${JSON.stringify(err.response)}`,
-        );
-      }
     }
   }
 
@@ -171,7 +230,7 @@ export class EmbeddingsService {
       normalize: true,
     });
 
-    return Array.from(output.data);
+    return Array.from(output.data) as number[];
   }
 
   async generateEmbeddings(
@@ -191,26 +250,41 @@ export class EmbeddingsService {
     documentId: string,
     chunks: ChunkWithEmbedding[],
     documentMetadata: Record<string, any>,
-  ) {
-    const points = chunks.map((chunk) => ({
-      id: uuidv5(
-        `${documentId}_${chunk.chunkIndex}`,
-        CHUNK_UUID_NAMESPACE,
-      ),
-      vector: chunk.embedding,
-      payload: {
-        documentId,
-        content: chunk.content,
-        chunkIndex: chunk.chunkIndex,
-        pageNumber: chunk.pageNumber,
-        startChar: chunk.startChar,
-        endChar: chunk.endChar,
-        metadata: {
-          ...documentMetadata,
-          ...chunk.metadata,
+  ): Promise<void> {
+    if (!chunks.length) {
+      this.logger.warn(
+        `No chunks received for document ${documentId}`,
+      );
+      return;
+    }
+
+    const points = chunks.map((chunk) => {
+      if (chunk.embedding.length !== this.vectorSize) {
+        throw new Error(
+          `Invalid embedding size for chunk ${chunk.chunkIndex}. Expected ${this.vectorSize}, received ${chunk.embedding.length}`,
+        );
+      }
+
+      return {
+        id: uuidv5(
+          `${documentId}_${chunk.chunkIndex}`,
+          CHUNK_UUID_NAMESPACE,
+        ),
+        vector: chunk.embedding,
+        payload: {
+          documentId,
+          content: chunk.content,
+          chunkIndex: chunk.chunkIndex,
+          pageNumber: chunk.pageNumber,
+          startChar: chunk.startChar,
+          endChar: chunk.endChar,
+          metadata: {
+            ...documentMetadata,
+            ...chunk.metadata,
+          },
         },
-      },
-    }));
+      };
+    });
 
     await this.qdrant.upsert(this.collectionName, {
       wait: true,
@@ -233,19 +307,22 @@ export class EmbeddingsService {
     } = {},
   ): Promise<SearchResult[]> {
     const {
-      limit = 10,
-      scoreThreshold = 0.3,
+      limit = 8,
+      scoreThreshold = 0.35,
       documentIds,
       fileTypes,
     } = options;
 
-    const queryEmbedding = await this.generateEmbedding(query);
+    const queryEmbedding =
+      await this.generateEmbedding(query);
 
     const filter: any = {
       must: [
         {
           key: 'metadata.workspaceId',
-          match: { value: workspaceId },
+          match: {
+            value: workspaceId,
+          },
         },
       ],
     };
@@ -253,14 +330,18 @@ export class EmbeddingsService {
     if (documentIds?.length) {
       filter.must.push({
         key: 'documentId',
-        match: { any: documentIds },
+        match: {
+          any: documentIds,
+        },
       });
     }
 
     if (fileTypes?.length) {
       filter.must.push({
         key: 'metadata.fileType',
-        match: { any: fileTypes },
+        match: {
+          any: fileTypes,
+        },
       });
     }
 
@@ -275,18 +356,21 @@ export class EmbeddingsService {
       },
     );
 
-    return results.map((result) => ({
-      id: result.id as string,
-      score: result.score,
-      content: (result.payload as any)?.content,
-      documentId: (result.payload as any)?.documentId,
-      documentName:
-        (result.payload as any)?.metadata?.documentName ||
-        'Unknown',
-      pageNumber: (result.payload as any)?.pageNumber,
-      chunkIndex: (result.payload as any)?.chunkIndex,
-      metadata: (result.payload as any)?.metadata,
-    }));
+    return results.map((result) => {
+      const payload = result.payload as any;
+
+      return {
+        id: String(result.id),
+        score: result.score,
+        content: payload?.content || '',
+        documentId: payload?.documentId || '',
+        documentName:
+          payload?.metadata?.documentName || 'Unknown',
+        pageNumber: payload?.pageNumber,
+        chunkIndex: payload?.chunkIndex ?? 0,
+        metadata: payload?.metadata,
+      };
+    });
   }
 
   async deleteDocumentVectors(
@@ -298,7 +382,9 @@ export class EmbeddingsService {
         must: [
           {
             key: 'documentId',
-            match: { value: documentId },
+            match: {
+              value: documentId,
+            },
           },
         ],
       },
@@ -318,7 +404,9 @@ export class EmbeddingsService {
         must: [
           {
             key: 'metadata.workspaceId',
-            match: { value: workspaceId },
+            match: {
+              value: workspaceId,
+            },
           },
         ],
       },
@@ -329,10 +417,19 @@ export class EmbeddingsService {
     );
   }
 
-  private chunk<T>(array: T[], size: number): T[][] {
+  private chunk<T>(
+    array: T[],
+    size: number,
+  ): T[][] {
     return Array.from(
-      { length: Math.ceil(array.length / size) },
-      (_, index) => array.slice(index * size, (index + 1) * size),
+      {
+        length: Math.ceil(array.length / size),
+      },
+      (_, index) =>
+        array.slice(
+          index * size,
+          (index + 1) * size,
+        ),
     );
   }
 }

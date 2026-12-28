@@ -1,8 +1,15 @@
+
 import axios from 'axios';
 import { useAuthStore } from '@/store/auth.store';
 
+// Local development: localhost:3001
+// Production: Render backend
+const API_BASE_URL = import.meta.env.DEV
+  ? 'http://localhost:3001/api'
+  : 'https://rag-knowledge-base-8p3i.onrender.com/api';
+
 const api = axios.create({
-  baseURL: 'https://rag-knowledge-base-8p3i.onrender.com/api',
+  baseURL: API_BASE_URL,
   headers: { 'Content-Type': 'application/json' },
   timeout: 30000,
 });
@@ -40,7 +47,7 @@ api.interceptors.response.use(
       if (refreshToken && userId) {
         try {
           const response = await axios.post(
-            'https://rag-knowledge-base-8p3i.onrender.com/api/auth/refresh',
+            `${API_BASE_URL}/auth/refresh`,
             {
               userId,
               refreshToken,
@@ -181,5 +188,3 @@ export const settingsApi = {
   getAll: () => api.get('/settings'),
   update: (data: any) => api.post('/settings', data),
 };
-
-

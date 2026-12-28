@@ -238,13 +238,23 @@ export class DocumentsService {
 
       this.logger.log(`Document ${documentId} processed successfully with ${extracted.chunks.length} chunks`);
     } catch (error) {
-      this.logger.error(`Document ${documentId} processing failed: ${error.message}`);
-      await this.prisma.document.update({
-        where: { id: documentId },
-        data: { status: 'FAILED', processingError: error.message },
-      });
-      throw error;
-    }
+  const errorMessage =
+    error instanceof Error ? error.message : String(error);
+
+  this.logger.error(
+    `Document ${documentId} processing failed: ${errorMessage}`,
+  );
+
+  await this.prisma.document.update({
+    where: { id: documentId },
+    data: {
+      status: 'FAILED',
+      processingError: errorMessage,
+    },
+  });
+
+  throw error;
+}
   }
 
   private async generateAiMetadata(text: string, documentName: string) {
@@ -283,10 +293,16 @@ Respond ONLY with valid JSON, no markdown.`,
         tags: parsed.tags || [],
         keywords: parsed.keywords || [],
       };
-    } catch (error) {
-      this.logger.warn(`AI metadata generation failed: ${error.message}`);
-      return { summary: null, tags: [], keywords: [] };
-    }
+   } catch (error) {
+  const errorMessage =
+    error instanceof Error ? error.message : String(error);
+
+  this.logger.warn(
+    `AI metadata generation failed: ${errorMessage}`,
+  );
+
+  return { summary: null, tags: [], keywords: [] };
+}
   }
 
   async findAll(
