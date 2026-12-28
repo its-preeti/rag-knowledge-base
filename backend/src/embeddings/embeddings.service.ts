@@ -5,7 +5,10 @@ import {
   OnModuleInit,
 } from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import { QdrantClient } from '@qdrant/js-client-rest';
+import {
+  MilvusClient,
+  DataType,
+} from '@zilliz/milvus2-sdk-node';
 import { v5 as uuidv5 } from 'uuid';
 
 const CHUNK_UUID_NAMESPACE =
@@ -36,7 +39,7 @@ export interface SearchResult {
 export class EmbeddingsService implements OnModuleInit {
   private readonly logger = new Logger(EmbeddingsService.name);
 
-  private readonly qdrant: QdrantClient;
+  private readonly milvus: MilvusClient;
   private readonly collectionName: string;
   private readonly vectorSize = 384;
 
@@ -44,37 +47,34 @@ export class EmbeddingsService implements OnModuleInit {
   private modelLoadingPromise: Promise<void> | null = null;
 
   constructor(private readonly config: ConfigService) {
-    const qdrantUrl = this.config.get<string>(
-      'QDRANT_URL',
-      'http://localhost:6333',
-    );
+    const address = this.config.get<string>('MILVUS_ADDRESS');
+    const token = this.config.get<string>('MILVUS_TOKEN');
 
-    const apiKey = this.config.get<string>('QDRANT_API_KEY');
+    if (!address || !token) {
+      throw new Error(
+        'MILVUS_ADDRESS and MILVUS_TOKEN must be configured.',
+      );
+    }
 
     this.collectionName = this.config.get<string>(
-      'QDRANT_COLLECTION_NAME',
+      'MILVUS_COLLECTION_NAME',
       'rag_documents',
     );
 
-    this.logger.log(`Qdrant URL configured: ${qdrantUrl}`);
-    this.logger.log(`Qdrant collection: ${this.collectionName}`);
+    this.logger.log(`Zilliz endpoint configured: ${address}`);
+    this.logger.log(`Milvus collection: ${this.collectionName}`);
 
-    this.qdrant = new QdrantClient({
-      url: qdrantUrl,
-      apiKey: apiKey || undefined,
-      checkCompatibility: false,
+    this.milvus = new MilvusClient({
+      address,
+      token,
     });
   }
 
-  // Initialize Qdrant after NestJS creates the service.
   async onModuleInit(): Promise<void> {
     await this.ensureCollectionExists();
   }
 
-  private logErrorDetails(
-    message: string,
-    error: unknown,
-  ): void {
+  private logErrorDetails(message: string, error: unknown): void {
     if (error instanceof Error) {
       this.logger.error(`${message}: ${error.message}`);
 
@@ -84,20 +84,8 @@ export class EmbeddingsService implements OnModuleInit {
 
       const cause = (error as Error & { cause?: unknown }).cause;
 
-      if (cause) {
-        if (cause instanceof Error) {
-          this.logger.error(
-            `Underlying cause: ${cause.message}`,
-          );
-
-          if (cause.stack) {
-            this.logger.error(cause.stack);
-          }
-        } else {
-          this.logger.error(
-            `Underlying cause: ${String(cause)}`,
-          );
-        }
+      if (cause instanceof Error) {
+        this.logger.error(`Underlying cause: ${cause.message}`);
       }
     } else {
       this.logger.error(`${message}: ${String(error)}`);
@@ -105,9 +93,7 @@ export class EmbeddingsService implements OnModuleInit {
   }
 
   private async ensureModelLoaded(): Promise<void> {
-    if (this.extractor) {
-      return;
-    }
+    if (this.extractor) return;
 
     if (!this.modelLoadingPromise) {
       this.modelLoadingPromise = (async () => {
@@ -124,9 +110,7 @@ export class EmbeddingsService implements OnModuleInit {
           'Xenova/all-MiniLM-L6-v2',
         );
 
-        this.logger.log(
-          'Xenova model loaded successfully!',
-        );
+        this.logger.log('Xenova model loaded successfully!');
       })();
     }
 
@@ -134,91 +118,108 @@ export class EmbeddingsService implements OnModuleInit {
       await this.modelLoadingPromise;
     } catch (error) {
       this.modelLoadingPromise = null;
-      this.logErrorDetails(
-        'Xenova model loading failed',
-        error,
-      );
+      this.logErrorDetails('Xenova model loading failed', error);
       throw error;
     }
   }
 
   private async ensureCollectionExists(): Promise<void> {
     try {
-      this.logger.log('Connecting to Qdrant...');
+      this.logger.log('Connecting to Zilliz Cloud...');
 
-      const collections = await this.qdrant.getCollections();
+      await this.milvus.connectPromise;
 
-      const exists = collections.collections.some(
-        (collection) =>
-          collection.name === this.collectionName,
-      );
+      const response = await this.milvus.hasCollection({
+        collection_name: this.collectionName,
+      });
 
-      if (!exists) {
-        await this.qdrant.createCollection(
-          this.collectionName,
-          {
-            vectors: {
-              size: this.vectorSize,
-              distance: 'Cosine',
+      if (!response.value) {
+        await this.milvus.createCollection({
+          collection_name: this.collectionName,
+          fields: [
+            {
+              name: 'id',
+              data_type: DataType.VarChar,
+              is_primary_key: true,
+              type_params: { max_length: '64' },
             },
-            optimizers_config: {
-              default_segment_number: 2,
+            {
+              name: 'embedding',
+              data_type: DataType.FloatVector,
+              type_params: { dim: String(this.vectorSize) },
             },
-            replication_factor: 1,
-          },
-        );
+            {
+              name: 'documentId',
+              data_type: DataType.VarChar,
+              type_params: { max_length: '256' },
+            },
+            {
+              name: 'content',
+              data_type: DataType.VarChar,
+              type_params: { max_length: '65535' },
+            },
+            {
+              name: 'chunkIndex',
+              data_type: DataType.Int64,
+            },
+            {
+              name: 'pageNumber',
+              data_type: DataType.Int64,
+            },
+            {
+              name: 'startChar',
+              data_type: DataType.Int64,
+            },
+            {
+              name: 'endChar',
+              data_type: DataType.Int64,
+            },
+            {
+              name: 'workspaceId',
+              data_type: DataType.VarChar,
+              type_params: { max_length: '256' },
+            },
+            {
+              name: 'fileType',
+              data_type: DataType.VarChar,
+              type_params: { max_length: '256' },
+            },
+            {
+              name: 'documentName',
+              data_type: DataType.VarChar,
+              type_params: { max_length: '1024' },
+            },
+            {
+              name: 'metadata',
+              data_type: DataType.JSON,
+            },
+          ],
+        });
 
         this.logger.log(
-          `Created Qdrant collection: ${this.collectionName}`,
+          `Created Milvus collection: ${this.collectionName}`,
         );
+
+        await this.milvus.createIndex({
+          collection_name: this.collectionName,
+          field_name: 'embedding',
+          index_type: 'AUTOINDEX',
+          metric_type: 'COSINE',
+        });
       } else {
         this.logger.log(
-          `Qdrant collection already exists: ${this.collectionName}`,
+          `Milvus collection already exists: ${this.collectionName}`,
         );
       }
 
-      const indexFields = [
-        'metadata.workspaceId',
-        'documentId',
-        'metadata.fileType',
-      ];
+      await this.milvus.loadCollectionSync({
+        collection_name: this.collectionName,
+      });
 
-      for (const field of indexFields) {
-        try {
-          await this.qdrant.createPayloadIndex(
-            this.collectionName,
-            {
-              field_name: field,
-              field_schema: 'keyword',
-            },
-          );
-
-          this.logger.log(
-            `Created payload index: ${field}`,
-          );
-        } catch (indexError) {
-          this.logger.debug(
-            `Payload index ${field}: ${
-              indexError instanceof Error
-                ? indexError.message
-                : String(indexError)
-            }`,
-          );
-        }
-      }
-
-      this.logger.log(
-        'Qdrant initialization completed.',
-      );
+      this.logger.log('Zilliz Cloud initialization completed.');
     } catch (error) {
-      this.logErrorDetails(
-        'Qdrant initialization failed',
-        error,
-      );
-
-      this.logger.error(
-        'Please verify QDRANT_URL, Docker status and Qdrant connectivity.',
-      );
+      this.logErrorDetails('Milvus initialization failed', error);
+      throw error;
     }
   }
 
@@ -233,14 +234,11 @@ export class EmbeddingsService implements OnModuleInit {
     return Array.from(output.data) as number[];
   }
 
-  async generateEmbeddings(
-    texts: string[],
-  ): Promise<number[][]> {
+  async generateEmbeddings(texts: string[]): Promise<number[][]> {
     const embeddings: number[][] = [];
 
     for (const text of texts) {
-      const embedding = await this.generateEmbedding(text);
-      embeddings.push(embedding);
+      embeddings.push(await this.generateEmbedding(text));
     }
 
     return embeddings;
@@ -252,47 +250,54 @@ export class EmbeddingsService implements OnModuleInit {
     documentMetadata: Record<string, any>,
   ): Promise<void> {
     if (!chunks.length) {
-      this.logger.warn(
-        `No chunks received for document ${documentId}`,
-      );
+      this.logger.warn(`No chunks received for document ${documentId}`);
       return;
     }
 
-    const points = chunks.map((chunk) => {
+    const rows = chunks.map((chunk) => {
       if (chunk.embedding.length !== this.vectorSize) {
         throw new Error(
           `Invalid embedding size for chunk ${chunk.chunkIndex}. Expected ${this.vectorSize}, received ${chunk.embedding.length}`,
         );
       }
 
+      const metadata = {
+        ...documentMetadata,
+        ...chunk.metadata,
+      };
+
       return {
         id: uuidv5(
           `${documentId}_${chunk.chunkIndex}`,
           CHUNK_UUID_NAMESPACE,
         ),
-        vector: chunk.embedding,
-        payload: {
-          documentId,
-          content: chunk.content,
-          chunkIndex: chunk.chunkIndex,
-          pageNumber: chunk.pageNumber,
-          startChar: chunk.startChar,
-          endChar: chunk.endChar,
-          metadata: {
-            ...documentMetadata,
-            ...chunk.metadata,
-          },
-        },
+        embedding: chunk.embedding,
+        documentId,
+        content: chunk.content,
+        chunkIndex: chunk.chunkIndex,
+        pageNumber: chunk.pageNumber ?? -1,
+        startChar: chunk.startChar ?? -1,
+        endChar: chunk.endChar ?? -1,
+        workspaceId: String(metadata.workspaceId || ''),
+        fileType: String(metadata.fileType || ''),
+        documentName: String(metadata.documentName || 'Unknown'),
+        metadata,
       };
     });
 
-    await this.qdrant.upsert(this.collectionName, {
-      wait: true,
-      points,
+    const result = await this.milvus.upsert({
+      collection_name: this.collectionName,
+      data: rows,
     });
 
+    if (result.status?.code !== 0) {
+      throw new Error(
+        `Milvus upsert failed: ${result.status?.reason || 'Unknown error'}`,
+      );
+    }
+
     this.logger.log(
-      `Upserted ${points.length} chunks for document ${documentId}`,
+      `Upserted ${rows.length} chunks for document ${documentId}`,
     );
   }
 
@@ -313,123 +318,104 @@ export class EmbeddingsService implements OnModuleInit {
       fileTypes,
     } = options;
 
-    const queryEmbedding =
-      await this.generateEmbedding(query);
+    const queryEmbedding = await this.generateEmbedding(query);
 
-    const filter: any = {
-      must: [
-        {
-          key: 'metadata.workspaceId',
-          match: {
-            value: workspaceId,
-          },
-        },
-      ],
-    };
+    const escapeValue = (value: string) =>
+      JSON.stringify(value);
+
+    const conditions = [
+      `workspaceId == ${escapeValue(workspaceId)}`,
+    ];
 
     if (documentIds?.length) {
-      filter.must.push({
-        key: 'documentId',
-        match: {
-          any: documentIds,
-        },
-      });
+      conditions.push(
+        `documentId in [${documentIds.map(escapeValue).join(', ')}]`,
+      );
     }
 
     if (fileTypes?.length) {
-      filter.must.push({
-        key: 'metadata.fileType',
-        match: {
-          any: fileTypes,
-        },
-      });
+      conditions.push(
+        `fileType in [${fileTypes.map(escapeValue).join(', ')}]`,
+      );
     }
 
-    const results = await this.qdrant.search(
-      this.collectionName,
-      {
-        vector: queryEmbedding,
-        limit,
-        score_threshold: scoreThreshold,
-        filter,
-        with_payload: true,
-      },
-    );
-
-    return results.map((result) => {
-      const payload = result.payload as any;
-
-      return {
-        id: String(result.id),
-        score: result.score,
-        content: payload?.content || '',
-        documentId: payload?.documentId || '',
-        documentName:
-          payload?.metadata?.documentName || 'Unknown',
-        pageNumber: payload?.pageNumber,
-        chunkIndex: payload?.chunkIndex ?? 0,
-        metadata: payload?.metadata,
-      };
-    });
-  }
-
-  async deleteDocumentVectors(
-    documentId: string,
-  ): Promise<void> {
-    await this.qdrant.delete(this.collectionName, {
-      wait: true,
-      filter: {
-        must: [
-          {
-            key: 'documentId',
-            match: {
-              value: documentId,
-            },
-          },
-        ],
-      },
+    const response = await this.milvus.search({
+      collection_name: this.collectionName,
+      data: [queryEmbedding],
+      anns_field: 'embedding',
+      limit,
+      filter: conditions.join(' && '),
+      output_fields: [
+        'documentId',
+        'content',
+        'chunkIndex',
+        'pageNumber',
+        'documentName',
+        'metadata',
+        'workspaceId',
+        'fileType',
+        'startChar',
+        'endChar',
+      ],
     });
 
-    this.logger.log(
-      `Deleted vectors for document ${documentId}`,
-    );
+    const hits = (response as any)?.[0] || [];
+
+    return hits
+      .filter((hit: any) => Number(hit.distance) >= scoreThreshold)
+      .map((hit: any) => {
+        const entity = hit.entity || {};
+
+        return {
+          id: String(hit.id),
+          score: Number(hit.distance),
+          content: entity.content || '',
+          documentId: entity.documentId || '',
+          documentName: entity.documentName || 'Unknown',
+          pageNumber:
+            Number(entity.pageNumber) >= 0
+              ? Number(entity.pageNumber)
+              : undefined,
+          chunkIndex: Number(entity.chunkIndex ?? 0),
+          metadata: entity.metadata || {},
+        };
+      });
   }
 
-  async deleteWorkspaceVectors(
-    workspaceId: string,
-  ): Promise<void> {
-    await this.qdrant.delete(this.collectionName, {
-      wait: true,
-      filter: {
-        must: [
-          {
-            key: 'metadata.workspaceId',
-            match: {
-              value: workspaceId,
-            },
-          },
-        ],
-      },
+  async deleteDocumentVectors(documentId: string): Promise<void> {
+    const result = await this.milvus.delete({
+      collection_name: this.collectionName,
+      filter: `documentId == ${JSON.stringify(documentId)}`,
     });
 
-    this.logger.log(
-      `Deleted vectors for workspace ${workspaceId}`,
-    );
+    if (result.status?.code !== 0) {
+      throw new Error(
+        `Milvus document deletion failed: ${result.status?.reason}`,
+      );
+    }
+
+    this.logger.log(`Deleted vectors for document ${documentId}`);
   }
 
-  private chunk<T>(
-    array: T[],
-    size: number,
-  ): T[][] {
+  async deleteWorkspaceVectors(workspaceId: string): Promise<void> {
+    const result = await this.milvus.delete({
+      collection_name: this.collectionName,
+      filter: `workspaceId == ${JSON.stringify(workspaceId)}`,
+    });
+
+    if (result.status?.code !== 0) {
+      throw new Error(
+        `Milvus workspace deletion failed: ${result.status?.reason}`,
+      );
+    }
+
+    this.logger.log(`Deleted vectors for workspace ${workspaceId}`);
+  }
+
+  private chunk<T>(array: T[], size: number): T[][] {
     return Array.from(
-      {
-        length: Math.ceil(array.length / size),
-      },
-      (_, index) =>
-        array.slice(
-          index * size,
-          (index + 1) * size,
-        ),
+      { length: Math.ceil(array.length / size) },
+      (_, index) => array.slice(index * size, (index + 1) * size),
     );
   }
 }
