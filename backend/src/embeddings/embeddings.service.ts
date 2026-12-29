@@ -1,14 +1,6 @@
-
-import {
-  Injectable,
-  Logger,
-  OnModuleInit,
-} from '@nestjs/common';
+import {Injectable,Logger,OnModuleInit,} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {
-  MilvusClient,
-  DataType,
-} from '@zilliz/milvus2-sdk-node';
+import {MilvusClient, DataType,} from '@zilliz/milvus2-sdk-node';
 import { v5 as uuidv5 } from 'uuid';
 
 const CHUNK_UUID_NAMESPACE =
@@ -359,7 +351,16 @@ export class EmbeddingsService implements OnModuleInit {
       ],
     });
 
+    // Temporary debugging log
+    this.logger.log(
+      `MILVUS SEARCH RESPONSE: ${JSON.stringify(response, null, 2)}`,
+    );
+
     const hits = (response as any)?.[0] || [];
+
+    this.logger.log(
+      `MILVUS SEARCH HITS COUNT: ${hits.length}`,
+    );
 
     return hits
       .filter((hit: any) => Number(hit.distance) >= scoreThreshold)
