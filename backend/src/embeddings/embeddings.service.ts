@@ -1,6 +1,14 @@
-import {Injectable,Logger,OnModuleInit,} from '@nestjs/common';
+
+import {
+  Injectable,
+  Logger,
+  OnModuleInit,
+} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
-import {MilvusClient, DataType,} from '@zilliz/milvus2-sdk-node';
+import {
+  MilvusClient,
+  DataType,
+} from '@zilliz/milvus2-sdk-node';
 import { v5 as uuidv5 } from 'uuid';
 
 const CHUNK_UUID_NAMESPACE =
@@ -305,7 +313,7 @@ export class EmbeddingsService implements OnModuleInit {
   ): Promise<SearchResult[]> {
     const {
       limit = 8,
-      scoreThreshold = 0.35,
+      scoreThreshold = 0.0,
       documentIds,
       fileTypes,
     } = options;
@@ -351,36 +359,31 @@ export class EmbeddingsService implements OnModuleInit {
       ],
     });
 
-    // Temporary debugging log
-    this.logger.log(
-      `MILVUS SEARCH RESPONSE: ${JSON.stringify(response, null, 2)}`,
-    );
-
-    const hits = (response as any)?.[0] || [];
+    // Milvus SDK returns search results inside response.results.
+    const hits = (response as any)?.results || [];
 
     this.logger.log(
       `MILVUS SEARCH HITS COUNT: ${hits.length}`,
     );
 
     return hits
-      .filter((hit: any) => Number(hit.distance) >= scoreThreshold)
-      .map((hit: any) => {
-        const entity = hit.entity || {};
-
-        return {
-          id: String(hit.id),
-          score: Number(hit.distance),
-          content: entity.content || '',
-          documentId: entity.documentId || '',
-          documentName: entity.documentName || 'Unknown',
-          pageNumber:
-            Number(entity.pageNumber) >= 0
-              ? Number(entity.pageNumber)
-              : undefined,
-          chunkIndex: Number(entity.chunkIndex ?? 0),
-          metadata: entity.metadata || {},
-        };
-      });
+      .filter(
+        (hit: any) =>
+          Number(hit.score) >= scoreThreshold,
+      )
+      .map((hit: any) => ({
+        id: String(hit.id),
+        score: Number(hit.score),
+        content: hit.content || '',
+        documentId: hit.documentId || '',
+        documentName: hit.documentName || 'Unknown',
+        pageNumber:
+          Number(hit.pageNumber) >= 0
+            ? Number(hit.pageNumber)
+            : undefined,
+        chunkIndex: Number(hit.chunkIndex ?? 0),
+        metadata: hit.metadata || {},
+      }));
   }
 
   async deleteDocumentVectors(documentId: string): Promise<void> {
