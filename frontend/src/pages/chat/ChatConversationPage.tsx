@@ -1,15 +1,15 @@
+
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { useParams, useNavigate } from 'react-router-dom';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion } from 'framer-motion';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
 import { oneDark } from 'react-syntax-highlighter/dist/esm/styles/prism';
 import {
   Send, ArrowLeft, RefreshCw, Copy, Check, Trash2,
-  Pencil, Download, FileText, Loader2, Bot, User,
-  Mic, MicOff, ChevronDown,
+  Download, FileText, Loader2, Bot, User, Mic, MicOff,
 } from 'lucide-react';
 import { chatApi } from '@/services/api';
 import { useAuthStore } from '@/store/auth.store';
@@ -51,32 +51,6 @@ function CopyButton({ text }: { text: string }) {
   );
 }
 
-function SourceCard({ source }: { source: any }) {
-  return (
-    <div className="flex items-start gap-2 p-3 bg-primary/5 border border-primary/20 rounded-lg text-xs">
-      <FileText className="w-4 h-4 text-primary mt-0.5 shrink-0" />
-
-      <div className="min-w-0">
-        <p className="font-medium text-primary break-words">
-          {source.documentName || 'Uploaded Document'}
-        </p>
-
-        {source.pageNumber && (
-          <p className="text-muted-foreground mt-1">
-            Page {source.pageNumber}
-          </p>
-        )}
-
-        {source.excerpt && (
-          <p className="text-muted-foreground mt-1 line-clamp-3">
-            {source.excerpt}
-          </p>
-        )}
-      </div>
-    </div>
-  );
-}
-
 function MessageBubble({
   message,
   isStreaming,
@@ -85,7 +59,12 @@ function MessageBubble({
   isStreaming?: boolean;
 }) {
   const isUser = message.role === 'USER';
-  const [showSources, setShowSources] = useState(false);
+
+  const displayContent = isUser
+    ? message.content
+    : message.content
+        .replace(/\n\s*(?:\*\*)?Sources:(?:\*\*)?[\s\S]*$/i, '')
+        .trimEnd();
 
   return (
     <motion.div
@@ -167,7 +146,7 @@ function MessageBubble({
                   },
                 }}
               >
-                {message.content}
+                {displayContent}
               </ReactMarkdown>
             </div>
           )}
@@ -179,7 +158,7 @@ function MessageBubble({
             isUser && 'flex-row-reverse',
           )}
         >
-          <CopyButton text={message.content} />
+          <CopyButton text={displayContent} />
 
           {message.tokensUsed ? (
             <span className="text-xs text-muted-foreground">
@@ -193,42 +172,6 @@ function MessageBubble({
             </span>
           )}
         </div>
-
-        {!isUser && message.sources && message.sources.length > 0 && (
-          <div className="w-full mt-1">
-            <button
-              onClick={() => setShowSources(!showSources)}
-              className="flex items-center gap-1.5 text-xs text-primary hover:underline"
-            >
-              <FileText className="w-3.5 h-3.5" />
-
-              {message.sources.length} document source
-              {message.sources.length > 1 ? 's' : ''}
-
-              <ChevronDown
-                className={cn(
-                  'w-3 h-3 transition-transform',
-                  showSources && 'rotate-180',
-                )}
-              />
-            </button>
-
-            <AnimatePresence>
-              {showSources && (
-                <motion.div
-                  initial={{ height: 0, opacity: 0 }}
-                  animate={{ height: 'auto', opacity: 1 }}
-                  exit={{ height: 0, opacity: 0 }}
-                  className="overflow-hidden mt-2 space-y-2"
-                >
-                  {message.sources.map((source: any, index: number) => (
-                    <SourceCard key={source.documentId + '-' + index} source={source} />
-                  ))}
-                </motion.div>
-              )}
-            </AnimatePresence>
-          </div>
-        )}
       </div>
     </motion.div>
   );
@@ -528,10 +471,8 @@ export function ChatConversationPage() {
 
   return (
     <div className="flex flex-col h-full bg-background">
-
       {/* Header */}
       <div className="flex items-center gap-3 px-4 h-16 border-b border-border shrink-0">
-
         <button
           onClick={() => navigate('/chat')}
           className="p-2 rounded-lg hover:bg-accent text-muted-foreground transition-all"
@@ -586,7 +527,6 @@ export function ChatConversationPage() {
         )}
 
         <div className="flex items-center gap-1 shrink-0">
-
           <button
             onClick={exportPdf}
             className="p-2 rounded-lg hover:bg-accent text-muted-foreground transition-all"
@@ -614,21 +554,17 @@ export function ChatConversationPage() {
           >
             <Trash2 className="w-4 h-4" />
           </button>
-
         </div>
       </div>
 
       {/* Messages */}
       <div className="flex-1 overflow-y-auto p-4 space-y-6">
-
         {isLoading ? (
           <div className="flex items-center justify-center h-32">
             <Loader2 className="w-6 h-6 animate-spin text-muted-foreground" />
           </div>
         ) : messages.length === 0 ? (
-
           <div className="flex flex-col items-center justify-center min-h-[400px] text-center px-4">
-
             <div className="w-16 h-16 rounded-2xl bg-primary/10 flex items-center justify-center mb-5">
               <Bot className="w-8 h-8 text-primary" />
             </div>
@@ -639,8 +575,7 @@ export function ChatConversationPage() {
 
             <p className="text-muted-foreground text-sm max-w-md leading-relaxed">
               Ask questions about your uploaded documents. I'll retrieve
-              relevant information and provide answers with document
-              references and page citations.
+              relevant information and provide answers based on your documents.
             </p>
 
             <div className="mt-5 flex items-center gap-2 text-xs text-primary bg-primary/5 border border-primary/20 rounded-full px-3 py-2">
@@ -649,7 +584,6 @@ export function ChatConversationPage() {
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 mt-7 max-w-lg w-full">
-
               {suggestions.map((suggestion) => (
                 <button
                   key={suggestion}
@@ -662,10 +596,8 @@ export function ChatConversationPage() {
                   {suggestion}
                 </button>
               ))}
-
             </div>
           </div>
-
         ) : (
           messages.map((message) => (
             <MessageBubble
@@ -719,11 +651,8 @@ export function ChatConversationPage() {
 
       {/* Input area */}
       <div className="border-t border-border p-4 bg-background/80 backdrop-blur-xl shrink-0">
-
         <div className="max-w-4xl mx-auto">
-
           <div className="relative flex items-end gap-2 bg-card border border-border shadow-sm hover:shadow-md transition-shadow rounded-2xl p-2 focus-within:ring-2 focus-within:ring-primary/20 focus-within:border-primary">
-
             <textarea
               ref={inputRef}
               value={input}
@@ -746,7 +675,6 @@ export function ChatConversationPage() {
             />
 
             <div className="flex items-center gap-1.5 shrink-0 px-1 pb-1">
-
               <button
                 onClick={startListening}
                 disabled={isStreaming}
@@ -781,14 +709,12 @@ export function ChatConversationPage() {
                   <Send className="w-5 h-5" />
                 </button>
               )}
-
             </div>
           </div>
 
           <p className="text-[11px] text-muted-foreground/60 text-center mt-3 font-medium tracking-wide">
             Answers are generated using your uploaded documents · Enter to send · Shift+Enter for new line
           </p>
-
         </div>
       </div>
     </div>
