@@ -1,26 +1,7 @@
-
-import {
-  Controller,
-  Get,
-  Post,
-  Patch,
-  Delete,
-  Body,
-  Param,
-  Query,
-  UseGuards,
-  Req,
-  Res,
+import {Controller,Get,Post,Patch,Delete,Body,Param,Query,UseGuards,Req,Res,
 } from '@nestjs/common';
-
-import {
-  ApiTags,
-  ApiOperation,
-  ApiBearerAuth,
-} from '@nestjs/swagger';
-
+import { ApiTags,ApiOperation,ApiBearerAuth,} from '@nestjs/swagger';
 import { Response } from 'express';
-
 import { JwtAuthGuard } from '../auth/guards/jwt-auth.guard';
 import { ChatService } from './chat.service';
 

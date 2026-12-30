@@ -1,16 +1,7 @@
-
-import {
-  Injectable,
-  Logger,
-  NotFoundException,
-  ForbiddenException,
-} from '@nestjs/common';
+import {Injectable,Logger,NotFoundException,ForbiddenException,} from '@nestjs/common';
 import { ConfigService } from '@nestjs/config';
 import { PrismaService } from '../prisma/prisma.service';
-import {
-  EmbeddingsService,
-  SearchResult,
-} from '../embeddings/embeddings.service';
+import {EmbeddingsService,SearchResult,} from '../embeddings/embeddings.service';
 import OpenAI from 'openai';
 import { Response } from 'express';
 
@@ -39,10 +30,7 @@ export class ChatService {
     });
   }
 
-  async createChat(
-    userId: string,
-    workspaceId: string,
-    title?: string,
+  async createChat(userId: string,workspaceId: string,title?: string,
   ) {
     const workspace = await this.prisma.workspace.findFirst({
       where: {
@@ -58,7 +46,6 @@ export class ChatService {
         'Workspace not found or access denied',
       );
     }
-
     const key = this.config.get<string>('GROQ_API_KEY');
     const useGroq = !!key && key !== 'your-groq-api-key';
 
